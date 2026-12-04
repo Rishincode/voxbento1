@@ -308,6 +308,70 @@ function authHeaders() {
 
 // ── Event binding ─────────────────────────────────────────────────────────────
 
+const COPY_FEEDBACK_TIMEOUT_MS = 2000
+let copyListenerUrlTimer = null
+let copyListenerUrlAttempt = 0
+
+function setCopyListenerUrlFeedback(label) {
+  if (!elements.copyListenerUrl) return
+  if (copyListenerUrlTimer) {
+    clearTimeout(copyListenerUrlTimer)
+    copyListenerUrlTimer = null
+  }
+  elements.copyListenerUrl.textContent = label
+  copyListenerUrlTimer = setTimeout(() => {
+    elements.copyListenerUrl.textContent = 'Copy'
+    copyListenerUrlTimer = null
+  }, COPY_FEEDBACK_TIMEOUT_MS)
+}
+
+async function copyTextToClipboard(text, returnFocusEl = null) {
+  if (navigator?.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text)
+      return true
+    } catch (error) {
+      console.error('Failed to copy listener URL via navigator.clipboard, trying execCommand fallback', error)
+    }
+  }
+  let textarea = null
+  let copied = false
+  try {
+    textarea = document.createElement('textarea')
+    textarea.value = text
+    textarea.style.position = 'fixed'
+    textarea.style.opacity = '0'
+    document.body.appendChild(textarea)
+    textarea.focus()
+    textarea.select()
+    copied = Boolean(document.execCommand('copy'))
+  } catch (error) {
+    console.error('Failed to copy listener URL via execCommand fallback', error)
+  } finally {
+    textarea?.remove()
+    returnFocusEl?.focus?.()
+  }
+  return copied
+}
+
+async function copyListenerUrl() {
+  const url = elements.listenerUrlDisplay?.textContent?.trim()
+  if (!url || !elements.copyListenerUrl) return
+  if (copyListenerUrlTimer) {
+    clearTimeout(copyListenerUrlTimer)
+    copyListenerUrlTimer = null
+  }
+  const attempt = ++copyListenerUrlAttempt
+  let copied = false
+  try {
+    copied = await copyTextToClipboard(url, elements.copyListenerUrl)
+  } catch (error) {
+    console.error('Unexpected error copying listener URL', error)
+  }
+  if (attempt !== copyListenerUrlAttempt) return
+  setCopyListenerUrlFeedback(copied ? 'Copied!' : 'Copy failed')
+}
+
 function bindEventHandlers() {
   // Handover button click
   elements.handoverBtn.addEventListener('click', () => {
@@ -411,14 +475,10 @@ function bindEventHandlers() {
 
   if (elements.copyListenerUrl) {
     elements.copyListenerUrl.addEventListener('click', () => {
-      const url = elements.listenerUrlDisplay.textContent
-      if (!url) return
-      navigator.clipboard.writeText(url).then(() => {
-        elements.copyListenerUrl.textContent = 'Copied!'
-        setTimeout(() => {
-          elements.copyListenerUrl.textContent = 'Copy'
-        }, 2000)
-      }).catch(() => {})
+      copyListenerUrl().catch((error) => {
+        console.error('Failed to handle listener URL copy click', error)
+        setCopyListenerUrlFeedback('Copy failed')
+      })
     })
   }
 
