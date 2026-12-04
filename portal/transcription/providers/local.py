@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import gc
 import logging
 import threading
@@ -104,6 +105,27 @@ def start_eviction_loop():
             pass
 
 
+@functools.lru_cache(maxsize=64)
+def _hotwords(model_size: str, terms: tuple[str, ...]) -> str:
+    """The terms joined for ``hotwords``, keeping whole terms from the front that fit in the
+    ``max_length // 2 - 1`` tokens faster-whisper keeps (``WhisperModel.get_prompt`` cuts the rest
+    mid-term). Non-Latin scripts take many more tokens per character (#1164). Cached per model and terms.
+    """
+    model = get_model(model_size)
+    limit = model.max_length // 2 - 1
+    kept = list(terms)
+    while kept and len(model.hf_tokenizer.encode(" " + ", ".join(kept), add_special_tokens=False).ids) > limit:
+        kept.pop()
+    if len(kept) < len(terms):
+        logger.warning(
+            "Glossary too long for Whisper's prompt (%d tokens): using the first %d of %d terms",
+            limit,
+            len(kept),
+            len(terms),
+        )
+    return ", ".join(kept)
+
+
 class LocalProvider(TranscriptionProvider):
     async def process_chunk(
         self,
@@ -133,7 +155,14 @@ class LocalProvider(TranscriptionProvider):
         if prompt is None:
             prompt = config.prompt
         return await asyncio.to_thread(
-            self._run_inference, audio_data, language_code, model_variant, booth_state, prompt, overlap_seconds
+            self._run_inference,
+            audio_data,
+            language_code,
+            model_variant,
+            booth_state,
+            config.terms,
+            prompt,
+            overlap_seconds,
         )
 
     def _run_inference(
@@ -142,10 +171,16 @@ class LocalProvider(TranscriptionProvider):
         language_code: str,
         model_size: str,
         booth_state: BoothTranscriptionState | None,
+        terms: tuple[str, ...] = (),
         prompt: str | None = None,
         overlap_seconds: float = 1.0,
     ) -> str:
         model = get_model(model_size)
+        options = {}
+        hotwords = _hotwords(model_size, tuple(terms)) if terms else ""
+        if hotwords:
+            # Biases decoding towards the event glossary's spellings (#1164); without terms the call is unchanged.
+            options["hotwords"] = hotwords
         segments, _ = model.transcribe(
             audio_data,
             beam_size=5,
@@ -157,6 +192,7 @@ class LocalProvider(TranscriptionProvider):
             log_prob_threshold=-1.0,
             condition_on_previous_text=False,
             initial_prompt=prompt,
+            **options,
         )
 
         valid_words = []
